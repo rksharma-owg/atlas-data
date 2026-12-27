@@ -1,0 +1,54 @@
+name: Navigator fork preflight
+on:
+  push:
+    branches: [ci/navigator-latest-default]
+
+permissions:
+  contents: read
+
+jobs:
+  validate-navigator:
+    runs-on: ubuntu-latest
+    env:
+      CANDIDATE_SHA: 6c8d3bd99adf5016dd86330ee481c5d8322fa99d
+      UPSTREAM_BASE_SHA: 779ecb9dfec0bf7f1642e64d6e68196a326c69c8
+      ATLAS_DATA_FILE: dist/v6/ATLAS-2026.12.yaml
+    steps:
+      - name: Check out the signed candidate
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify candidate and upstream base
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$UPSTREAM_BASE_SHA"
+          git merge-base --is-ancestor "$UPSTREAM_BASE_SHA" HEAD
+          expected_signoff=$(git show -s --format='Signed-off-by: %an <%ae>' HEAD)
+          git show -s --format=%B HEAD | grep -Fxq "$expected_signoff"
+          git show -s --format='Candidate %H%nUpstream base %P%nTree %T' HEAD
+      - name: Set up uv
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+      - name: Verify release data publication checks
+        run: |
+          uv --version
+          uv run --locked python --version
+          test -f "$ATLAS_DATA_FILE"
+          uv run --locked pytest tests/test_data.py
+      - name: Run the full suite including CLI regressions
+        run: uv run --locked pytest
+      - name: Check lint, formatting, and patch whitespace
+        run: |
+          uv run --locked ruff check tools/generate_navigator_layers.py tests/test_generate_navigator_layers.py
+          uv run --locked ruff format --check tools/generate_navigator_layers.py tests/test_generate_navigator_layers.py
+          git diff --check "$UPSTREAM_BASE_SHA" HEAD
+      - name: Generate and verify Navigator release assets
+        shell: bash
+        run: |
+          uv run --locked generate-navigator-layers -i "$ATLAS_DATA_FILE" -o "$RUNNER_TEMP/navigator-release"
+          test -s "$RUNNER_TEMP/navigator-release/default-navigator-layers/atlas_case_study_frequency.json"
+          jq -e '.metadata[] | select(.name == "atlas_data_version" and .value == "2026.12")' \
+            "$RUNNER_TEMP/navigator-release/default-navigator-layers/atlas_layer_matrix.json"
+          find "$RUNNER_TEMP/navigator-release/case-study-navigator-layers" -name '*.json' -print -quit | grep -q .
